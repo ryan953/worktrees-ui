@@ -109,11 +109,16 @@ public struct WorktreeScanner: Sendable {
             baseRef = "HEAD"
         }
 
-        var pullRequests: [String: PullRequest] = [:]
+        var pullRequests = PullRequestLookup()
         if options.lookUpPullRequests, let remote, remote.isGitHub {
             if github.isAvailable {
                 do {
-                    pullRequests = try await github.pullRequestsByBranch(slug: remote.slug, in: repoRoot)
+                    pullRequests = try await github.pullRequests(
+                        slug: remote.slug,
+                        branches: Self.lookupBranches(entries, defaultBranch: defaultBranch),
+                        commits: Self.lookupCommits(entries),
+                        in: repoRoot
+                    )
                 } catch {
                     warning = warning ?? "No pull requests: \(error.localizedDescription)"
                 }
@@ -155,6 +160,23 @@ public struct WorktreeScanner: Sendable {
         )
     }
 
+    /// The branches worth asking GitHub about.
+    ///
+    /// The default branch is left out: a pull request whose head is `main` comes from
+    /// someone's fork, and says nothing about the working copy sitting on it.
+    static func lookupBranches(_ entries: [WorktreeEntry], defaultBranch: String) -> [String] {
+        entries.compactMap(\.branch).filter { $0 != defaultBranch }
+    }
+
+    /// The commits of detached linked worktrees, which have no branch name to ask by.
+    ///
+    /// The working copy is left out for the same reason as the default branch: it is
+    /// never cleaned up, and a detached checkout of the default branch would otherwise
+    /// pick up whichever pull request was rebased onto it.
+    static func lookupCommits(_ entries: [WorktreeEntry]) -> [String] {
+        entries.dropFirst().filter { $0.branch == nil }.compactMap(\.head).filter { !$0.isEmpty }
+    }
+
     /// Main copy first, then the worktrees holding work that exists only here, then
     /// the rest newest-first. The ordering is the point of the list: what is at risk
     /// of being lost should never need scrolling to.
@@ -175,7 +197,7 @@ public struct WorktreeScanner: Sendable {
         repoRoot: String,
         baseRef: String,
         defaultBranch: String,
-        pullRequests: [String: PullRequest],
+        pullRequests: PullRequestLookup,
         siblingPaths: [String],
         options: ScanOptions
     ) async -> Worktree {
@@ -210,7 +232,7 @@ public struct WorktreeScanner: Sendable {
             uniqueCommits: commits,
             dirtyFileCount: dirty,
             lastCommitDate: commits.first?.date,
-            pullRequest: branch.flatMap { pullRequests[$0] }
+            pullRequest: pullRequests.pullRequest(branch: branch, head: head)
         )
     }
 
